@@ -2,7 +2,6 @@ import { LeetCodeV1, LeetCodeV2 } from './versions.js';
 import setupManualSubmitBtn from './submitBtn.js';
 import {
   debounce,
-  delay,
   DIFFICULTY,
   getBrowser,
   getDifficulty,
@@ -14,10 +13,7 @@ import { appendProblemToReadme, sortTopicsInReadme } from './readmeTopics.js';
 
 /* Commit messages */
 const readmeMsg = 'Create README - LeetHub';
-const updateReadmeMsg = 'Update README - Topic Tags';
-const updateStatsMsg = 'Updated stats';
 const discussionMsg = 'Prepend discussion post - LeetHub';
-const createNotesMsg = 'Attach NOTES - LeetHub';
 const defaultRepoReadme =
   'A collection of LeetCode questions to ace the coding interview! - Created using [LeetHub v2](https://github.com/arunbhardwaj/LeetHub-2.0)';
 const readmeFilename = 'README.md';
@@ -26,8 +22,6 @@ const statsFilename = 'stats.json';
 // problem types
 const NORMAL_PROBLEM = 0;
 const EXPLORE_SECTION_PROBLEM = 1;
-
-const WAIT_FOR_GITHUB_API_TO_NOT_THROW_409_MS = 500;
 
 const api = getBrowser();
 
@@ -124,67 +118,6 @@ const getAndInitializeStats = problem => {
   });
 };
 
-/**
- * Increment the statistics for a given problem based on its difficulty.
- * @param {DIFFICULTY} difficulty - The difficulty level of the problem, which can be `easy`, `medium`, or `hard`.
- * @param {string} problem - The slug problem name, e.g. `0001-two-sum`
- * @returns {Promise<Object>} A promise that resolves to the updated statistics object.
- */
-const incrementStats = (difficulty, problem) => {
-  const diff = getDifficulty(difficulty);
-  return api.storage.local.get('stats').then(({ stats }) => {
-    stats.solved += 1;
-    stats.easy += diff === DIFFICULTY.EASY ? 1 : 0;
-    stats.medium += diff === DIFFICULTY.MEDIUM ? 1 : 0;
-    stats.hard += diff === DIFFICULTY.HARD ? 1 : 0;
-    stats.shas[problem].difficulty = diff.toLowerCase();
-    api.storage.local.set({ stats });
-    return stats;
-  });
-};
-
-/**
- * Sets persistent stats and merges any cloud updates into local stats
- * @async
- * @param {Object} localStats - Local statistics about LeetCode problems.
- * @returns {Promise<void>} A promise that resolves to the sha of the newly updated `stats.json` file.
- *
- * @throws {Error} - If the upload operation fails for any reason other than 409 Conflict
- */
-const setPersistentStats = async localStats => {
-  let pStats = { leetcode: localStats };
-  const pStatsEncoded = encode(JSON.stringify(pStats));
-  const sha = localStats?.shas?.[readmeFilename]?.[''] || '';
-
-  const { leethub_token: token, leethub_hook: hook } = await api.storage.local.get([
-    'leethub_token',
-    'leethub_hook',
-  ]);
-
-  try {
-    return await upload(token, hook, pStatsEncoded, statsFilename, '', sha, updateStatsMsg);
-  } catch (e) {
-    if (e.message === '409') {
-      // Stats were updated on GitHub since last submission
-      const { content, sha } = await getGitHubFile(token, hook, statsFilename).then(res =>
-        res.json()
-      );
-      pStats = JSON.parse(decode(content));
-      const mergedStats = mergeStats(pStats.leetcode, localStats);
-      const mergedStatsEncoded = encode(JSON.stringify({ leetcode: mergedStats }));
-
-      // Update local stats with the changes from GitHub
-      await api.storage.local.set({ stats: mergedStats });
-
-      return await delay(
-        () => upload(token, hook, mergedStatsEncoded, statsFilename, '', sha, updateStatsMsg),
-        WAIT_FOR_GITHUB_API_TO_NOT_THROW_409_MS
-      );
-    }
-    throw e;
-  }
-};
-
 const isCompleted = problemName => {
   return api.storage.local.get('stats').then(data => {
     if (data?.stats?.shas?.[problemName] == null) return false;
@@ -225,83 +158,6 @@ const updateReadmeWithDiscussionPost = async (
       upload(leethub_token, leethub_hook, newContent, directory, filename, responseSHA, commitMsg)
     );
 };
-
-/**
- * Wrapper func to upload code to a specific GitHub repository and handle 409 errors (conflict)
- * @async
- * @function uploadGitWith409Retry
- * @param {string} code - The code content that needs to be uploaded.
- * @param {string} problemName - The name of the problem or file where the code is related to.
- * @param {string} filename - The target filename in the repository where the code will be stored.
- * @param {string} commitMsg - The commit message that describes the changes being made.
- * @param {Object} [optionals] - Optional parameters for updating stats
- * @param {string} optionals.sha - The SHA value of the existing content to be updated (optional).
- * @param {DIFFICULTY} optionals.difficulty - The difficulty level of the problem (optional).
- *
- * @returns {Promise<string>} A promise that resolves with the new SHA of the content after successful upload.
- *
- * @throws {LeetHubError} If there's no token defined, the mode type is not `commit`, or if no repository hook is defined.
- */
-async function uploadGitWith409Retry(code, problemName, filename, commitMsg, optionals) {
-  let token;
-  let hook;
-
-  const storageData = await api.storage.local.get([
-    'leethub_token',
-    'mode_type',
-    'leethub_hook',
-    'stats',
-  ]);
-
-  token = storageData.leethub_token;
-  if (!token) {
-    throw new LeetHubError('LeethubTokenUndefined');
-  }
-
-  if (storageData.mode_type !== 'commit') {
-    throw new LeetHubError('LeetHubNotAuthorizedByGit');
-  }
-
-  hook = storageData.leethub_hook;
-  if (!hook) {
-    throw new LeetHubError('NoRepoDefined');
-  }
-
-  /* Get SHA, if it exists */
-  const sha = optionals?.sha
-    ? optionals.sha
-    : storageData.stats?.shas?.[problemName]?.[filename] !== undefined
-    ? storageData.stats.shas[problemName][filename]
-    : '';
-
-  try {
-    return await upload(
-      token,
-      hook,
-      code,
-      problemName,
-      filename,
-      sha,
-      commitMsg,
-      optionals?.difficulty
-    );
-  } catch (err) {
-    if (err.message === '409') {
-      const data = await getGitHubFile(token, hook, problemName, filename).then(res => res.json());
-      return upload(
-        token,
-        hook,
-        code,
-        problemName,
-        filename,
-        data.sha,
-        commitMsg,
-        optionals?.difficulty
-      );
-    }
-    throw err;
-  }
-}
 
 /** Returns GitHub data for the file specified by `${directory}/${filename}` path
  * @async
@@ -364,52 +220,190 @@ document.addEventListener('click', event => {
   }
 });
 
-function createRepoReadme() {
-  const content = encode(defaultRepoReadme);
-  return uploadGitWith409Retry(content, readmeFilename, '', readmeMsg);
+/**
+ * Calls the GitHub REST API for the configured repo and returns the parsed JSON body.
+ * @throws {LeetHubError} with the HTTP status as message when the response is not OK.
+ */
+async function githubApi(token, hook, path, method = 'GET', body) {
+  const res = await fetch(`https://api.github.com/repos/${hook}${path}`, {
+    method,
+    headers: {
+      Authorization: `token ${token}`,
+      Accept: 'application/vnd.github.v3+json',
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!res.ok) {
+    throw new LeetHubError(res.status, { cause: res });
+  }
+  return res.json();
 }
 
-async function updateReadmeTopicTagsWithProblem(topicTags, problemName) {
-  if (topicTags == null) {
-    console.log('[LeetHubv2]', new LeetHubError('TopicTagsNotFound'));
-    return;
-  }
-
-  const { leethub_token, leethub_hook, stats } = await api.storage.local.get([
-    'leethub_token',
-    'leethub_hook',
-    'stats',
-  ]);
-
-  let readme;
-  let newSha;
-
+/** Returns the decoded text of a repo file at `ref` (branch or commit SHA), or null if absent. */
+async function readRepoText(token, hook, path, ref) {
   try {
-    const { content, sha } = await getGitHubFile(
-      leethub_token,
-      leethub_hook,
-      readmeFilename
-    ).then(resp => resp.json());
-    readme = content;
-    stats.shas[readmeFilename] = { '': sha };
-    await api.storage.local.set({ stats });
+    const file = await githubApi(token, hook, `/contents/${path}?ref=${encodeURIComponent(ref)}`);
+    return decode(file.content);
   } catch (err) {
-    if (err.message === '404') {
-      newSha = await createRepoReadme();
-    }
+    if (err.message === '404') return null;
     throw err;
   }
-  readme = decode(readme);
-  for (let topic of topicTags) {
-    readme = appendProblemToReadme(topic.name, readme, leethub_hook, problemName);
-  }
-  readme = sortTopicsInReadme(readme);
-  readme = encode(readme);
+}
 
-  return delay(
-    () => uploadGitWith409Retry(readme, readmeFilename, '', updateReadmeMsg, { sha: newSha }),
-    WAIT_FOR_GITHUB_API_TO_NOT_THROW_409_MS
+/** Returns the default branch name, creating the first commit (README) if the repo is empty. */
+async function ensureBranch(token, hook) {
+  const { default_branch: branch } = await githubApi(token, hook, '');
+  try {
+    await githubApi(token, hook, `/git/ref/heads/${encodeURIComponent(branch)}`);
+  } catch (err) {
+    // An empty repo has no ref and rejects the Git Data API: seed it via the contents API.
+    if (err.message !== '404' && err.message !== '409') throw err;
+    await githubApi(token, hook, `/contents/${readmeFilename}`, 'PUT', {
+      message: readmeMsg,
+      content: encode(defaultRepoReadme),
+    });
+  }
+  return branch;
+}
+
+/** Creates a blob for each file ({path, content: base64}) and returns the blob SHAs in order. */
+async function createBlobs(token, hook, files) {
+  const blobs = await Promise.all(
+    files.map(f =>
+      githubApi(token, hook, '/git/blobs', 'POST', { content: f.content, encoding: 'base64' })
+    )
   );
+  return blobs.map(b => b.sha);
+}
+
+/** Returns the SHA of the commit `branch` currently points to. */
+async function getHead(token, hook, branch) {
+  const ref = await githubApi(token, hook, `/git/ref/heads/${encodeURIComponent(branch)}`);
+  return ref.object.sha;
+}
+
+/**
+ * Creates ONE commit on top of `parent` that adds/updates the given files (with blob SHAs) and
+ * fast-forwards `branch` to it.
+ * @throws {LeetHubError} with message `422` if `branch` no longer points to `parent`.
+ */
+async function commitTree(token, hook, branch, parent, files, message) {
+  const parentCommit = await githubApi(token, hook, `/git/commits/${parent}`);
+  const tree = await githubApi(token, hook, '/git/trees', 'POST', {
+    base_tree: parentCommit.tree.sha,
+    tree: files.map(f => ({ path: f.path, mode: '100644', type: 'blob', sha: f.sha })),
+  });
+  const commit = await githubApi(token, hook, '/git/commits', 'POST', {
+    message,
+    tree: tree.sha,
+    parents: [parent],
+  });
+  await githubApi(token, hook, `/git/refs/heads/${encodeURIComponent(branch)}`, 'PATCH', {
+    sha: commit.sha,
+  });
+  console.log('[LeetHubv2]', `Successfully committed ${files.map(f => f.path).join(', ')}`);
+}
+
+const MAX_COMMIT_ATTEMPTS = 3;
+
+/**
+ * Commits the solution, problem README, optional notes, the repo's topic index and (for a
+ * first-time solve) stats.json in ONE commit. Local stats are only saved after it succeeds.
+ */
+async function commitSolution(submission) {
+  const { leethub_token: token, leethub_hook: hook, mode_type } = await api.storage.local.get([
+    'leethub_token',
+    'leethub_hook',
+    'mode_type',
+  ]);
+  if (!token) throw new LeetHubError('LeethubTokenUndefined');
+  if (mode_type !== 'commit') throw new LeetHubError('LeetHubNotAuthorizedByGit');
+  if (!hook) throw new LeetHubError('NoRepoDefined');
+
+  const branch = await ensureBranch(token, hook);
+
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await tryCommitSolution(token, hook, branch, submission);
+    } catch (err) {
+      // 422: not a fast-forward, the branch moved while we built the commit. Rebuild from scratch
+      // so README.md and stats.json are re-read from the new head instead of overwriting it.
+      if (err.message === '422' && attempt < MAX_COMMIT_ATTEMPTS) continue;
+      throw err;
+    }
+  }
+}
+
+async function tryCommitSolution(
+  token,
+  hook,
+  branch,
+  {
+    problemName,
+    filename,
+    message,
+    probStatement,
+    notes,
+    code,
+    topicTags,
+    difficulty,
+    alreadyCompleted,
+  }
+) {
+  /* Every read below is pinned to this commit, which becomes the new commit's parent */
+  const parent = await getHead(token, hook, branch);
+  const stats = await getAndInitializeStats(problemName);
+
+  /* Problem files: [path within problem folder, base64 content] */
+  const problemFiles = [];
+  if (stats.shas[problemName][readmeFilename] === undefined) {
+    problemFiles.push([readmeFilename, encode(probStatement)]);
+  }
+  if (notes != undefined && notes.length > 0) {
+    problemFiles.push(['NOTES.md', encode(notes)]);
+  }
+  problemFiles.push([filename, encode(code)]);
+
+  const files = problemFiles.map(([name, content]) => ({
+    path: getPath(problemName, name),
+    content,
+  }));
+
+  /* Group problem into its relevant topics in the repo README */
+  if (topicTags == null) {
+    console.log('[LeetHubv2]', new LeetHubError('TopicTagsNotFound'));
+  } else {
+    let readme = (await readRepoText(token, hook, readmeFilename, parent)) ?? defaultRepoReadme;
+    for (let topic of topicTags) {
+      readme = appendProblemToReadme(topic.name, readme, hook, problemName);
+    }
+    files.push({ path: readmeFilename, content: encode(sortTopicsInReadme(readme)) });
+  }
+
+  /* Blobs are not commits: SHAs are needed for stats.json, which joins the same commit. */
+  const blobShas = await createBlobs(token, hook, files);
+  files.forEach((f, i) => (f.sha = blobShas[i]));
+  problemFiles.forEach(([name], i) => (stats.shas[problemName][name] = blobShas[i]));
+
+  if (!alreadyCompleted) {
+    const diff = getDifficulty(difficulty);
+    stats.solved += 1;
+    stats.easy += diff === DIFFICULTY.EASY ? 1 : 0;
+    stats.medium += diff === DIFFICULTY.MEDIUM ? 1 : 0;
+    stats.hard += diff === DIFFICULTY.HARD ? 1 : 0;
+    stats.shas[problemName].difficulty = diff.toLowerCase();
+
+    /* Merge in stats pushed from another machine, then persist them with the solution */
+    const remote = await readRepoText(token, hook, statsFilename, parent);
+    const merged = remote == null ? stats : mergeStats(JSON.parse(remote).leetcode, stats);
+    const content = encode(JSON.stringify({ leetcode: merged }));
+    const [sha] = await createBlobs(token, hook, [{ content }]);
+    files.push({ path: statsFilename, content, sha });
+    Object.assign(stats, merged);
+  }
+
+  await commitTree(token, hook, branch, parent, files, message);
+  await api.storage.local.set({ stats });
 }
 
 /** @param {LeetCodeV1 | LeetCodeV2} leetCode */
@@ -452,45 +446,20 @@ function loader(leetCode) {
       }
       const filename = problemName + language;
 
-      /* Upload README */
-      const uploadReadMe = await api.storage.local.get('stats').then(({ stats }) => {
-        const shaExists = stats?.shas?.[problemName]?.[readmeFilename] !== undefined;
-
-        if (!shaExists) {
-          return uploadGitWith409Retry(
-            encode(probStatement),
-            problemName,
-            readmeFilename,
-            readmeMsg
-          );
-        }
+      /* Commit everything for this submission as a single commit */
+      await commitSolution({
+        problemName,
+        filename,
+        message: `${problemName} - ${probStats}`,
+        probStatement,
+        notes: leetCode.getNotesIfAny(),
+        code: leetCode.findCode(probStats),
+        topicTags: leetCode.submissionData?.question?.topicTags,
+        difficulty: leetCode.difficulty,
+        alreadyCompleted,
       });
 
-      /* Upload Notes if any*/
-      const notes = leetCode.getNotesIfAny();
-      let uploadNotes;
-      if (notes != undefined && notes.length > 0) {
-        uploadNotes = uploadGitWith409Retry(encode(notes), problemName, 'NOTES.md', createNotesMsg);
-      }
-
-      /* Upload code to Git */
-      const code = leetCode.findCode(probStats);
-      const uploadCode = uploadGitWith409Retry(encode(code), problemName, filename, probStats);
-
-      /* Group problem into its relevant topics */
-      const updateRepoReadMe = updateReadmeTopicTagsWithProblem(
-        leetCode.submissionData?.question?.topicTags,
-        problemName
-      );
-
-      const newSHAs = await Promise.all([uploadReadMe, uploadNotes, uploadCode, updateRepoReadMe]);
-
       leetCode.markUploaded();
-
-      if (!alreadyCompleted) {
-        // Increments local and persistent stats
-        incrementStats(leetCode.difficulty, problemName).then(setPersistentStats);
-      }
     } catch (err) {
       leetCode.markUploadFailed();
       clearInterval(intervalId);
