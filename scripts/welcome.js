@@ -1,4 +1,4 @@
-import { getBrowser } from './leetcode/util.js';
+import { getBrowser, parseGitHubUrl } from './leetcode/util.js';
 
 const api = getBrowser();
 
@@ -10,16 +10,73 @@ const repositoryName = () => {
   return $('#name').val().trim();
 };
 
+const fetchRepositories = async token => {
+  const repositories = [];
+  let page = 1;
+
+  while (true) {
+    const response = await fetch(
+      `https://api.github.com/user/repos?per_page=100&page=${page}&sort=updated`,
+      {
+        method: 'GET',
+        headers: {
+          Authorization: `token ${token}`,
+          Accept: 'application/vnd.github.v3+json',
+        },
+      }
+    );
+
+    if (!response.ok) {
+      throw new Error(`GitHub API error: ${response.status}`);
+    }
+
+    const data = await response.json();
+
+    repositories.push(...data);
+
+    if (data.length < 100) {
+      break;
+    }
+
+    page++;
+  }
+
+  return repositories;
+};
+
+const populateRepositoryDropdown = repositories => {
+  const select = document.getElementById('repository_select');
+
+  select.replaceChildren(new Option('Select a Repository', ''));
+
+  if (repositories.length === 0) {
+    select.replaceChildren(new Option('No repositories found', ''));
+    return;
+  }
+
+  repositories.forEach(repo => {
+    const label = `${repo.full_name}${repo.private ? ' (Private)' : ''}`;
+
+    select.add(new Option(label, repo.full_name));
+  });
+};
+
 const createRepoDescription =
   'A collection of LeetCode questions to ace the coding interview! - Created using [LeetHub v2](https://github.com/arunbhardwaj/LeetHub-2.0)';
 
 /* Sync's local storage with persistent stats and returns the pulled stats. Currently only syncs when we install, or unlink then relink */
+
 const syncStats = async () => {
-  let { leethub_hook, leethub_token, sync_stats, stats } = await api.storage.local.get([
+  const {
+    leethub_hook,
+    leethub_token,
+    sync_stats,
+    leetcode_destination,
+  } = await api.storage.local.get([
     'leethub_token',
     'leethub_hook',
     'sync_stats',
-    'stats',
+    'leetcode_destination',
   ]);
 
   if (sync_stats === false) {
@@ -27,9 +84,13 @@ const syncStats = async () => {
     return;
   }
 
-  const URL = `https://api.github.com/repos/${leethub_hook}/contents/stats.json`;
+  const branch = leetcode_destination?.branch;
 
-  let options = {
+  const URL = `https://api.github.com/repos/${leethub_hook}/contents/stats.json${
+    branch ? `?ref=${encodeURIComponent(branch)}` : ''
+  }`;
+
+  const options = {
     method: 'GET',
     headers: {
       Authorization: `token ${leethub_token}`,
@@ -37,21 +98,26 @@ const syncStats = async () => {
     },
   };
 
-  let resp = await fetch(URL, options);
-  if (!resp.ok && resp.status == 404) {
+  const resp = await fetch(URL, options);
+
+  if (!resp.ok && resp.status === 404) {
     await api.storage.local.set({ sync_stats: false });
     console.log('No stats found; starting fresh');
     return {};
   }
-  let data = await resp.json();
-  let pStatsJson = decodeURIComponent(escape(atob(data.content)));
-  let pStats = await JSON.parse(pStatsJson);
 
-  api.storage.local.set({ stats: pStats.leetcode, sync_stats: false }, () =>
-    console.log(`Successfully synced local stats with GitHub stats`)
-  );
+  const data = await resp.json();
+  const pStatsJson = decodeURIComponent(escape(atob(data.content)));
+  const pStats = JSON.parse(pStatsJson);
 
-  // emulate the nested return obj of api.storage.local.get('stats')
+  await api.storage.local.set({
+    stats: pStats.leetcode,
+    sync_stats: false,
+  });
+
+  console.log('Successfully synced local stats with GitHub stats');
+
+  // Emulate the nested return object of api.storage.local.get('stats')
   return { stats: pStats.leetcode };
 };
 
@@ -98,7 +164,15 @@ const createRepo = async (token, name) => {
   res = await res.json();
 
   /* Set Repo Hook, and set mode type to commit */
-  api.storage.local.set({ mode_type: 'commit', leethub_hook: res.full_name });
+  await api.storage.local.set({
+    mode_type: 'commit',
+    leethub_hook: res.full_name,
+    repo: res.html_url,
+    leetcode_destination: {
+      branch: res.default_branch,
+      folder: '',
+    },
+  });
   await api.storage.local.remove('stats');
   $('#error').hide();
   $('#success').html(
@@ -165,36 +239,50 @@ const displayStats = stats => {
     1. Check if existing repository exists and the user has write access to it.
     2. Link Hook to it (chrome Storage).
 */
-const linkRepo = (token, name) => {
+const linkRepo = (token, name, destination = null) => {
   const AUTHENTICATION_URL = `https://api.github.com/repos/${name}`;
 
   const xhr = new XMLHttpRequest();
+
   xhr.addEventListener('readystatechange', function () {
     if (xhr.readyState !== 4) {
       return;
     }
+
     if (xhr.status !== 200) {
       resetToHookMode(xhr.status, name);
       return;
     }
 
     const res = JSON.parse(xhr.responseText);
+
+    // Save repository and destination configuration
+    const destinationConfig = {
+      branch: destination?.branch || res.default_branch,
+      folder: destination?.folder || '',
+    };
+
     api.storage.local.set(
-      { mode_type: 'commit', repo: res.html_url, leethub_hook: res.full_name },
+      {
+        mode_type: 'commit',
+        repo: res.html_url,
+        leethub_hook: res.full_name,
+        leetcode_destination: destinationConfig,
+      },
       () => {
         handleLinkRepoSuccess(res.html_url, name);
         console.log('Successfully set new repo hook');
+        /* Hide accordingly */
+        document.getElementById('hook_mode').style.display = 'none';
+        document.getElementById('commit_mode').style.display = 'inherit';
       }
     );
+
     /* Get Persistent Stats or Use current stats/Create new stats */
     api.storage.local
       .get('sync_stats')
       .then(data => (data?.sync_stats ? syncStats() : api.storage.local.get('stats')))
       .then(data => displayStats(data?.stats));
-
-    /* Hide accordingly */
-    document.getElementById('hook_mode').style.display = 'none';
-    document.getElementById('commit_mode').style.display = 'inherit';
   });
 
   xhr.open('GET', AUTHENTICATION_URL, true);
@@ -249,61 +337,128 @@ const unlinkRepo = () => {
 
 $('#type').on('change', function () {
   const valueSelected = this.value;
-  if (valueSelected) {
-    $('#hook_button').attr('disabled', false);
+
+  $('#hook_button').attr('disabled', !valueSelected);
+
+  // Show repository name only when creating a new repository.
+  if (valueSelected === 'new') {
+    $('#repository_name_field').show();
   } else {
-    $('#hook_button').attr('disabled', true);
+    $('#repository_name_field').hide();
+    $('#name').val('');
+  }
+
+  // Show repository dropdown and custom URL when linking.
+  if (valueSelected === 'link') {
+    $('#repository_select_field').show();
+    $('#github_url_field').show();
+
+    const select = document.getElementById('repository_select');
+    select.replaceChildren(new Option('Loading repositories...', ''));
+
+    api.storage.local.get('leethub_token', async data => {
+      const token = data.leethub_token;
+
+      if (!token) {
+        select.replaceChildren(new Option('GitHub token not found', ''));
+        return;
+      }
+
+      try {
+        const repositories = await fetchRepositories(token);
+        populateRepositoryDropdown(repositories);
+      } catch (error) {
+        console.error('Failed to fetch GitHub repositories:', error);
+        select.replaceChildren(new Option('Failed to load repositories', ''));
+        $('#error').text('Unable to fetch repositories. Please try again.').show();
+      }
+    });
+  } else {
+    $('#repository_select_field').hide();
+    $('#github_url_field').hide();
+    $('#github_url').val('');
+    $('#repository_select').val('');
+  }
+
+  $('#error').hide();
+});
+
+// Clear repository selection when a custom URL is entered
+$('#github_url').on('input', function () {
+  if ($(this).val().trim()) {
+    $('#repository_select').val('');
+  }
+});
+
+// Clear custom URL when a repository is selected
+$('#repository_select').on('change', function () {
+  if ($(this).val()) {
+    $('#github_url').val('');
   }
 });
 
 $('#hook_button').on('click', () => {
-  /* on click should generate: 1) option 2) repository name */
-  if (!option()) {
+  const selectedOption = option();
+  const repoName = repositoryName();
+  const selectedRepository = $('#repository_select').val();
+  const githubUrl = $('#github_url').val().trim();
+
+  if (!selectedOption) {
     $('#error').text(
       'No option selected - Pick an option from dropdown menu below that best suits you!'
     );
     $('#error').show();
-  } else if (!repositoryName()) {
+  } else if (selectedOption === 'new' && !repoName) {
     $('#error').text('No repository name added - Enter the name of your repository!');
     $('#name').focus();
+    $('#error').show();
+  } else if (selectedOption === 'link' && !selectedRepository && !githubUrl) {
+    $('#error').text('Select a repository or paste a GitHub URL!');
     $('#error').show();
   } else {
     $('#error').hide();
     $('#success').text('Attempting to create Hook... Please wait.');
     $('#success').show();
 
-    /* 
-      Perform processing
-      - step 1: Check if current stage === hook.
-      - step 2: store repo name as repoName in chrome storage.
-      - step 3: if (1), POST request to repoName (iff option = create new repo) ; else display error message.
-      - step 4: if proceed from 3, hide hook_mode and display commit_mode (show stats e.g: files pushed/questions-solved/leaderboard)
-    */
     api.storage.local.get('leethub_token', data => {
       const token = data.leethub_token;
+
       if (token === null || token === undefined) {
-        /* Not authorized yet. */
         $('#error').text(
           'Authorization error - Grant LeetHub access to your GitHub account to continue (launch extension to proceed)'
         );
         $('#error').show();
         $('#success').hide();
-      } else if (option() === 'new') {
-        createRepo(token, repositoryName());
+      } else if (selectedOption === 'new') {
+        // Existing repository creation workflow.
+        createRepo(token, repoName);
       } else {
-        api.storage.local.get('leethub_username', data2 => {
-          const username = data2.leethub_username;
-          if (!username) {
-            /* Improper authorization. */
-            $('#error').text(
-              'Improper Authorization error - Grant LeetHub access to your GitHub account to continue (launch extension to proceed)'
-            );
+        // Ensure only one repository selection method is used.
+        if (githubUrl && selectedRepository) {
+          $('#error').text('Please use either a GitHub URL or select a repository, not both.');
+          $('#error').show();
+          $('#success').hide();
+          return;
+        }
+
+        let repository = null;
+        let fullRepositoryName = selectedRepository;
+
+        if (githubUrl) {
+          repository = parseGitHubUrl(githubUrl);
+
+          if (!repository) {
+            $('#error').text('Invalid GitHub URL. Please enter a valid repository or folder URL.');
             $('#error').show();
             $('#success').hide();
-          } else {
-            linkRepo(token, `${username}/${repositoryName()}`, false);
+            return;
           }
-        });
+
+          fullRepositoryName = `${repository.owner}/${repository.repo}`;
+        }
+
+        // Link the selected repository or custom URL.
+        linkRepo(token, fullRepositoryName, repository);
       }
     });
   }
@@ -335,7 +490,7 @@ api.storage.local.get('mode_type', data => {
         document.getElementById('commit_mode').style.display = 'none';
         return;
       }
-      
+
       /* Get access to repo */
       api.storage.local.get('leethub_hook', res => {
         const hook = res.leethub_hook;
@@ -349,8 +504,8 @@ api.storage.local.get('mode_type', data => {
           /* Hide accordingly */
           document.getElementById('hook_mode').style.display = 'inherit';
           document.getElementById('commit_mode').style.display = 'none';
-          return
-        } 
+          return;
+        }
 
         /* Username exists, at least in storage. Confirm this */
         checkRepoAccess(token, hook);
