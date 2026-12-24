@@ -263,4 +263,16 @@ describe('parseGitHubUrl', () => {
 
     expect(parseGitHubUrl('invalid-url')).toBeNull();
   });
+
+  it('should reject HTTP URLs', () => {
+    expect(parseGitHubUrl('http://github.com/owner/repo')).toBeNull();
+  });
+
+  it('should reject folder URLs without a branch', () => {
+    expect(parseGitHubUrl('https://github.com/owner/repo/tree')).toBeNull();
+  });
+
+  it('should reject URLs containing credentials', () => {
+    expect(parseGitHubUrl('https://user:password@github.com/owner/repo')).toBeNull();
+  });
 });

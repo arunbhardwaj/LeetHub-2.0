@@ -65,12 +65,18 @@ const createRepoDescription =
   'A collection of LeetCode questions to ace the coding interview! - Created using [LeetHub v2](https://github.com/arunbhardwaj/LeetHub-2.0)';
 
 /* Sync's local storage with persistent stats and returns the pulled stats. Currently only syncs when we install, or unlink then relink */
+
 const syncStats = async () => {
-  let { leethub_hook, leethub_token, sync_stats, stats } = await api.storage.local.get([
+  const {
+    leethub_hook,
+    leethub_token,
+    sync_stats,
+    leetcode_destination,
+  } = await api.storage.local.get([
     'leethub_token',
     'leethub_hook',
     'sync_stats',
-    'stats',
+    'leetcode_destination',
   ]);
 
   if (sync_stats === false) {
@@ -78,9 +84,13 @@ const syncStats = async () => {
     return;
   }
 
-  const URL = `https://api.github.com/repos/${leethub_hook}/contents/stats.json`;
+  const branch = leetcode_destination?.branch;
 
-  let options = {
+  const URL = `https://api.github.com/repos/${leethub_hook}/contents/stats.json${
+    branch ? `?ref=${encodeURIComponent(branch)}` : ''
+  }`;
+
+  const options = {
     method: 'GET',
     headers: {
       Authorization: `token ${leethub_token}`,
@@ -88,21 +98,26 @@ const syncStats = async () => {
     },
   };
 
-  let resp = await fetch(URL, options);
-  if (!resp.ok && resp.status == 404) {
+  const resp = await fetch(URL, options);
+
+  if (!resp.ok && resp.status === 404) {
     await api.storage.local.set({ sync_stats: false });
     console.log('No stats found; starting fresh');
     return {};
   }
-  let data = await resp.json();
-  let pStatsJson = decodeURIComponent(escape(atob(data.content)));
-  let pStats = await JSON.parse(pStatsJson);
 
-  api.storage.local.set({ stats: pStats.leetcode, sync_stats: false }, () =>
-    console.log(`Successfully synced local stats with GitHub stats`)
-  );
+  const data = await resp.json();
+  const pStatsJson = decodeURIComponent(escape(atob(data.content)));
+  const pStats = JSON.parse(pStatsJson);
 
-  // emulate the nested return obj of api.storage.local.get('stats')
+  await api.storage.local.set({
+    stats: pStats.leetcode,
+    sync_stats: false,
+  });
+
+  console.log('Successfully synced local stats with GitHub stats');
+
+  // Emulate the nested return object of api.storage.local.get('stats')
   return { stats: pStats.leetcode };
 };
 
@@ -149,7 +164,7 @@ const createRepo = async (token, name) => {
   res = await res.json();
 
   /* Set Repo Hook, and set mode type to commit */
-  api.storage.local.set({
+  await api.storage.local.set({
     mode_type: 'commit',
     leethub_hook: res.full_name,
     repo: res.html_url,
@@ -366,22 +381,6 @@ $('#type').on('change', function () {
   }
 
   $('#error').hide();
-});
-
-// Create repository card
-$('#create_repo_card').on('click', () => {
-  $('#type').val('new').trigger('change');
-
-  $('.repo-choice-card').removeClass('active');
-  $('#create_repo_card').addClass('active');
-});
-
-// Link repository card
-$('#link_repo_card').on('click', () => {
-  $('#type').val('link').trigger('change');
-
-  $('.repo-choice-card').removeClass('active');
-  $('#link_repo_card').addClass('active');
 });
 
 // Clear repository selection when a custom URL is entered

@@ -100,11 +100,6 @@ const upload = async (token, hook, content, problem, filename, sha, message) => 
     body: JSON.stringify(data),
   };
 
-  // const res = await fetch(URL, options);
-
-  // if (!res.ok) {
-  //   throw new LeetHubError(res.status, { cause: res });
-  // }
   const res = await fetch(URL, options);
 
   if (!res.ok) {
@@ -393,9 +388,6 @@ async function getGitHubFile(token, hook, directory, filename) {
 
   const res = await fetch(URL, options);
 
-  // if (!res.ok) {
-  //   throw new Error(res.status);
-  // }
   if (!res.ok) {
     const errorDetails = await res.clone().text();
 
@@ -486,7 +478,7 @@ async function updateReadmeTopicTagsWithProblem(topicTags, problemName) {
 
   const { leetcode_destination: destination } = await api.storage.local.get('leetcode_destination');
 
-  const branch = destination?.branch || 'master';
+  const branch = destination?.branch;
 
   for (let topic of topicTags) {
     readme = appendProblemToReadme(topic.name, readme, leethub_hook, problemName, branch, folder);
