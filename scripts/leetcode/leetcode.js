@@ -39,8 +39,10 @@ const api = getBrowser();
  * @param {string} [filename] - Optional parameter for the filename to be appended to the problem directory.
  * @returns {string} - Returns a string representing the complete file path, either with or without the appended filename.
  */
-const getPath = (problem, filename) => {
-  return filename ? `${problem}/${filename}` : problem;
+const getPath = (problem, filename, folder = '') => {
+  const problemPath = filename ? `${problem}/${filename}` : problem;
+
+  return folder ? `${folder}/${problemPath}` : problemPath;
 };
 
 // https://web.archive.org/web/20190623091645/https://monsur.hossa.in/2012/07/20/utf-8-in-javascript.html
@@ -71,16 +73,25 @@ const encode = data => btoa(unescape(encodeURIComponent(data)));
  * @throws {LeetHubError} - Throws an error if the response is not OK (e.g., HTTP status code is not `200-299`).
  */
 const upload = async (token, hook, content, problem, filename, sha, message) => {
-  const path = getPath(problem, filename);
+  const isRootFile = [readmeFilename, statsFilename].includes(problem);
+
+  const folder = isRootFile ? '' : await getProblemFolder(problem);
+
+  const path = getPath(problem, filename, folder);
+  const { leetcode_destination: destination } = await api.storage.local.get('leetcode_destination');
+
+  const branch = destination?.branch;
+
   const URL = `https://api.github.com/repos/${hook}/contents/${path}`;
 
-  let data = {
+  const data = {
     message,
     content,
     sha,
+    ...(branch && { branch }),
   };
 
-  let options = {
+  const options = {
     method: 'PUT',
     headers: {
       Authorization: `token ${token}`,
@@ -89,17 +100,36 @@ const upload = async (token, hook, content, problem, filename, sha, message) => 
     body: JSON.stringify(data),
   };
 
+  // const res = await fetch(URL, options);
+
+  // if (!res.ok) {
+  //   throw new LeetHubError(res.status, { cause: res });
+  // }
   const res = await fetch(URL, options);
+
   if (!res.ok) {
+    const errorDetails = await res.clone().text();
+
+    console.error('[LeetHubv2] GitHub API request failed:', {
+      status: res.status,
+      path,
+      branch,
+      url: URL,
+      response: errorDetails,
+    });
+
     throw new LeetHubError(res.status, { cause: res });
   }
-  console.log('[LeetHubv2]', `Successfully committed ${getPath(problem, filename)} to github`);
+
+  console.log('[LeetHubv2]', `Successfully committed ${path} to github`);
 
   const body = await res.json();
-  //TODO: Think, should we be setting stats state here?
+
   const stats = await getAndInitializeStats(problem);
+
   stats.shas[problem][filename] = body.content.sha;
-  api.storage.local.set({ stats });
+
+  await api.storage.local.set({ stats });
 
   return body.content.sha;
 };
@@ -122,6 +152,32 @@ const getAndInitializeStats = problem => {
 
     return stats;
   });
+};
+
+const getProblemFolder = async problem => {
+  const { stats, leetcode_destination: destination } = await api.storage.local.get([
+    'stats',
+    'leetcode_destination',
+  ]);
+
+  const existingProblemStats = stats?.shas?.[problem];
+
+  // Existing problems retain their original location.
+  if (existingProblemStats && Object.keys(existingProblemStats).some(key => key !== 'folder')) {
+    return existingProblemStats.folder || '';
+  }
+
+  // New problems use the configured destination.
+  const folder = destination?.folder || '';
+
+  const updatedStats = await getAndInitializeStats(problem);
+
+  // Save the folder before parallel uploads begin.
+  updatedStats.shas[problem].folder = folder;
+
+  await api.storage.local.set({ stats: updatedStats });
+
+  return folder;
 };
 
 /**
@@ -243,9 +299,6 @@ const updateReadmeWithDiscussionPost = async (
  * @throws {LeetHubError} If there's no token defined, the mode type is not `commit`, or if no repository hook is defined.
  */
 async function uploadGitWith409Retry(code, problemName, filename, commitMsg, optionals) {
-  let token;
-  let hook;
-
   const storageData = await api.storage.local.get([
     'leethub_token',
     'mode_type',
@@ -253,7 +306,8 @@ async function uploadGitWith409Retry(code, problemName, filename, commitMsg, opt
     'stats',
   ]);
 
-  token = storageData.leethub_token;
+  const token = storageData.leethub_token;
+
   if (!token) {
     throw new LeetHubError('LeethubTokenUndefined');
   }
@@ -262,17 +316,12 @@ async function uploadGitWith409Retry(code, problemName, filename, commitMsg, opt
     throw new LeetHubError('LeetHubNotAuthorizedByGit');
   }
 
-  hook = storageData.leethub_hook;
+  const hook = storageData.leethub_hook;
+
   if (!hook) {
     throw new LeetHubError('NoRepoDefined');
   }
-
-  /* Get SHA, if it exists */
-  const sha = optionals?.sha
-    ? optionals.sha
-    : storageData.stats?.shas?.[problemName]?.[filename] !== undefined
-    ? storageData.stats.shas[problemName][filename]
-    : '';
+  const sha = optionals?.sha ?? storageData.stats?.shas?.[problemName]?.[filename] ?? '';
 
   try {
     return await upload(
@@ -288,6 +337,7 @@ async function uploadGitWith409Retry(code, problemName, filename, commitMsg, opt
   } catch (err) {
     if (err.message === '409') {
       const data = await getGitHubFile(token, hook, problemName, filename).then(res => res.json());
+
       return upload(
         token,
         hook,
@@ -299,6 +349,7 @@ async function uploadGitWith409Retry(code, problemName, filename, commitMsg, opt
         optionals?.difficulty
       );
     }
+
     throw err;
   }
 }
@@ -314,10 +365,21 @@ async function uploadGitWith409Retry(code, problemName, filename, commitMsg, opt
  * @throws {Error} Throws an error if the response is not OK (e.g., HTTP status code is not 200-299).
  */
 async function getGitHubFile(token, hook, directory, filename) {
-  const path = getPath(directory, filename);
-  const URL = `https://api.github.com/repos/${hook}/contents/${path}`;
+  const isRootFile = [readmeFilename, statsFilename].includes(directory);
 
-  let options = {
+  const folder = isRootFile ? '' : await getProblemFolder(directory);
+
+  const path = getPath(directory, filename, folder);
+
+  const { leetcode_destination: destination } = await api.storage.local.get('leetcode_destination');
+
+  const branch = destination?.branch;
+
+  const URL = `https://api.github.com/repos/${hook}/contents/${path}${
+    branch ? `?ref=${encodeURIComponent(branch)}` : ''
+  }`;
+
+  const options = {
     method: 'GET',
     headers: {
       Authorization: `token ${token}`,
@@ -326,7 +388,21 @@ async function getGitHubFile(token, hook, directory, filename) {
   };
 
   const res = await fetch(URL, options);
+
+  // if (!res.ok) {
+  //   throw new Error(res.status);
+  // }
   if (!res.ok) {
+    const errorDetails = await res.clone().text();
+
+    console.error('[LeetHubv2] GitHub file retrieval failed:', {
+      status: res.status,
+      path,
+      branch,
+      url: URL,
+      response: errorDetails,
+    });
+
     throw new Error(res.status);
   }
 
@@ -400,8 +476,14 @@ async function updateReadmeTopicTagsWithProblem(topicTags, problemName) {
     throw err;
   }
   readme = decode(readme);
+  const folder = await getProblemFolder(problemName);
+
+  const { leetcode_destination: destination } = await api.storage.local.get('leetcode_destination');
+
+  const branch = destination?.branch || 'master';
+
   for (let topic of topicTags) {
-    readme = appendProblemToReadme(topic.name, readme, leethub_hook, problemName);
+    readme = appendProblemToReadme(topic.name, readme, leethub_hook, problemName, branch, folder);
   }
   readme = sortTopicsInReadme(readme);
   readme = encode(readme);
@@ -446,6 +528,9 @@ function loader(leetCode) {
 
       const problemName = leetCode.getProblemNameSlug();
       const alreadyCompleted = await isCompleted(problemName);
+
+      // Initialize the problem's destination before parallel uploads.
+      await getProblemFolder(problemName);
       const language = leetCode.getLanguageExtension();
       if (!language) {
         throw new LeetHubError('LanguageNotFound');
@@ -488,7 +573,6 @@ function loader(leetCode) {
       leetCode.markUploaded();
 
       if (!alreadyCompleted) {
-        // Increments local and persistent stats
         incrementStats(leetCode.difficulty, problemName).then(setPersistentStats);
       }
     } catch (err) {

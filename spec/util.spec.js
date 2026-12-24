@@ -1,4 +1,4 @@
-import { mergeStats } from '../scripts/leetcode/util.js';
+import { mergeStats, parseGitHubUrl } from '../scripts/leetcode/util.js';
 
 describe('mergeStats', () => {
   it('should correctly merge stats', () => {
@@ -228,5 +228,39 @@ describe('mergeStats', () => {
       hard: 0,
       solved: 3,
     });
+  });
+});
+
+describe('parseGitHubUrl', () => {
+  it('should parse a repository URL', () => {
+    expect(parseGitHubUrl('https://github.com/Yashthakare65/software-engineering-journey')).toEqual(
+      {
+        owner: 'Yashthakare65',
+        repo: 'software-engineering-journey',
+        branch: '',
+        folder: '',
+      }
+    );
+  });
+
+  it('should parse a GitHub folder URL', () => {
+    expect(
+      parseGitHubUrl(
+        'https://github.com/Yashthakare65/software-engineering-journey/tree/main/Java/DSA'
+      )
+    ).toEqual({
+      owner: 'Yashthakare65',
+      repo: 'software-engineering-journey',
+      branch: 'main',
+      folder: 'Java/DSA',
+    });
+  });
+
+  it('should reject unsupported GitHub URLs', () => {
+    expect(parseGitHubUrl('https://github.com/owner/repo/blob/main/file.js')).toBeNull();
+
+    expect(parseGitHubUrl('https://example.com/owner/repo')).toBeNull();
+
+    expect(parseGitHubUrl('invalid-url')).toBeNull();
   });
 });

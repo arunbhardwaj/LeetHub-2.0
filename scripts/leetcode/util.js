@@ -109,6 +109,68 @@ function getBrowser() {
 }
 
 /**
+ * Parses a GitHub repository or folder URL.
+ * @param {string} url - GitHub repository or folder URL.
+ * @returns {{ owner: string, repo: string, branch: string, folder: string }}
+ */
+function parseGitHubUrl(url) {
+  try {
+    const parsedUrl = new URL(url.trim());
+
+    if (
+      parsedUrl.protocol !== 'https:' ||
+      parsedUrl.hostname !== 'github.com' ||
+      parsedUrl.username ||
+      parsedUrl.password
+    ) {
+      return null;
+    }
+
+    const segments = parsedUrl.pathname.split('/').filter(Boolean);
+
+    if (segments.length < 2) return null;
+
+    const [owner, repo, type, ...remaining] = segments;
+
+    if (!owner || !repo) return null;
+
+    // Repository URL: github.com/owner/repo
+    if (type === undefined) {
+      return {
+        owner,
+        repo,
+        branch: '',
+        folder: '',
+      };
+    }
+
+    // Folder URL: github.com/owner/repo/tree/branch/folder
+    if (type !== 'tree' || remaining.length < 1) return null;
+
+    const [branch, ...folderSegments] = remaining;
+
+    const folder = folderSegments.join('/');
+
+    if (
+      [owner, repo, branch, ...folderSegments].some(
+        segment => !segment || segment === '.' || segment === '..'
+      )
+    ) {
+      return null;
+    }
+
+    return {
+      owner,
+      repo,
+      branch,
+      folder,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Returns the difficulty in PascalCase for a given difficulty
  * @param {string} difficulty - The difficulty level as a string: "easy", "medium", "hard", etc.
  * @returns {string} - The difficulty level in PascalCase: "Easy", "Medium", or "Hard" or "Unknown" for unrecognized values.
@@ -222,4 +284,5 @@ export {
   languages,
   LeetHubError,
   mergeStats,
+  parseGitHubUrl,
 };
