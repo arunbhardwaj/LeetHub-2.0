@@ -188,13 +188,17 @@ const getProblemFolder = async problem => {
  */
 const incrementStats = (difficulty, problem) => {
   const diff = getDifficulty(difficulty);
-  return api.storage.local.get('stats').then(({ stats }) => {
+
+  return api.storage.local.get('stats').then(async ({ stats }) => {
     stats.solved += 1;
     stats.easy += diff === DIFFICULTY.EASY ? 1 : 0;
     stats.medium += diff === DIFFICULTY.MEDIUM ? 1 : 0;
     stats.hard += diff === DIFFICULTY.HARD ? 1 : 0;
+
     stats.shas[problem].difficulty = diff.toLowerCase();
-    api.storage.local.set({ stats });
+
+    await api.storage.local.set({ stats });
+
     return stats;
   });
 };
@@ -210,7 +214,7 @@ const incrementStats = (difficulty, problem) => {
 const setPersistentStats = async localStats => {
   let pStats = { leetcode: localStats };
   const pStatsEncoded = encode(JSON.stringify(pStats));
-  const sha = localStats?.shas?.[readmeFilename]?.[''] || '';
+  const sha = localStats?.shas?.[statsFilename]?.[''] || '';
 
   const { leethub_token: token, leethub_hook: hook } = await api.storage.local.get([
     'leethub_token',
@@ -472,8 +476,10 @@ async function updateReadmeTopicTagsWithProblem(topicTags, problemName) {
   } catch (err) {
     if (err.message === '404') {
       newSha = await createRepoReadme();
+      readme = encode(defaultRepoReadme);
+    } else {
+      throw err;
     }
-    throw err;
   }
   readme = decode(readme);
   const folder = await getProblemFolder(problemName);
@@ -573,7 +579,8 @@ function loader(leetCode) {
       leetCode.markUploaded();
 
       if (!alreadyCompleted) {
-        incrementStats(leetCode.difficulty, problemName).then(setPersistentStats);
+        // Increments local and persistent stats
+        await incrementStats(leetCode.difficulty, problemName).then(setPersistentStats);
       }
     } catch (err) {
       leetCode.markUploadFailed();
